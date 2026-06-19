@@ -499,6 +499,28 @@ pub fn resolve_identity(
     )
 }
 
+#[allow(clippy::type_complexity)]
+pub fn resolve_identity_quiet(
+    db: &HcomDb,
+    name: Option<&str>,
+    system_sender: Option<&str>,
+    session_id: Option<&str>,
+    process_id: Option<&str>,
+    codex_thread_id: Option<&str>,
+    transcript_fallback: Option<&dyn Fn(&HcomDb) -> Option<SenderIdentity>>,
+) -> Result<SenderIdentity, HcomError> {
+    resolve_identity_with_expectation(
+        db,
+        name,
+        system_sender,
+        session_id,
+        process_id,
+        codex_thread_id,
+        false,
+        transcript_fallback,
+    )
+}
+
 /// Check if a command requires identity gating.
 pub fn requires_identity(cmd: &str) -> bool {
     REQUIRE_IDENTITY.contains(&cmd)

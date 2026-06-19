@@ -394,6 +394,72 @@ fn isolated_tool_config_dir(tool: &LaunchTool) -> Option<std::path::PathBuf> {
     Some(root.join(dirname))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderEnvPolicy {
+    ClaudeLogin,
+    ProviderProfile,
+    InheritProviderEnv,
+}
+
+impl ProviderEnvPolicy {
+    fn from_env(tool: &str, env: &HashMap<String, String>) -> Self {
+        if !is_claude_launch_surface(tool) {
+            return Self::InheritProviderEnv;
+        }
+
+        match env
+            .get("HCOM_PROVIDER_ENV_MODE")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("inherit") | Some("inherit-provider-env") | Some("inherit_provider_env") => {
+                Self::InheritProviderEnv
+            }
+            Some("profile")
+            | Some("provider-profile")
+            | Some("provider_profile")
+            | Some("explicit-profile")
+            | Some("explicit_profile") => Self::ProviderProfile,
+            _ => Self::ClaudeLogin,
+        }
+    }
+
+    fn shell_block(self, tool: &str) -> String {
+        if !is_claude_launch_surface(tool) {
+            return String::new();
+        }
+
+        match self {
+            Self::ClaudeLogin => {
+                "# hcom provider env policy: claude-login; isolate ambient ANTHROPIC_* overrides.\n\
+                 unset ${!ANTHROPIC_@}"
+                    .to_string()
+            }
+            Self::ProviderProfile => {
+                "# hcom provider env policy: provider-profile; isolate ambient provider env before explicit sidecar.\n\
+                 unset ${!ANTHROPIC_@}"
+                    .to_string()
+            }
+            Self::InheritProviderEnv => {
+                "# hcom provider env policy: inherit-provider-env; preserve caller ANTHROPIC_* overrides."
+                    .to_string()
+            }
+        }
+    }
+
+    fn should_forward_provider_env(self) -> bool {
+        matches!(self, Self::ProviderProfile | Self::InheritProviderEnv)
+    }
+}
+
+fn is_claude_launch_surface(tool: &str) -> bool {
+    matches!(tool, "claude" | "claude-pty")
+}
+
+fn is_provider_env_key(key: &str) -> bool {
+    key.starts_with("ANTHROPIC_")
+}
+
 /// Get system prompt file path for Gemini/Codex.
 fn get_system_prompt_path(tool: &str) -> std::path::PathBuf {
     let prompts_dir = paths::hcom_path(&["system-prompts"]);
@@ -728,6 +794,8 @@ pub fn create_runner_script(
         .filter(|(k, _)| k.starts_with("HCOM_"))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    let provider_env_policy = ProviderEnvPolicy::from_env(tool, env);
+    let provider_env_block = provider_env_policy.shell_block(tool);
     let sidecar_strip: std::collections::HashSet<&str> = TOOL_MARKER_VARS
         .iter()
         .chain(HCOM_IDENTITY_VARS.iter())
@@ -737,7 +805,12 @@ pub fn create_runner_script(
         .collect();
     let ambient_env: HashMap<String, String> = env
         .iter()
-        .filter(|(k, _)| !k.starts_with("HCOM_") && !sidecar_strip.contains(k.as_str()))
+        .filter(|(k, _)| {
+            !k.starts_with("HCOM_")
+                && !sidecar_strip.contains(k.as_str())
+                && (provider_env_policy.should_forward_provider_env()
+                    || !is_provider_env_key(k.as_str()))
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let env_block = terminal::build_env_string(&hcom_env, "bash_export");
@@ -816,6 +889,7 @@ pub fn create_runner_script(
          {}\n\
          {}\n\
          {}\n\
+         {}\n\
          \n\
          {}{} pty {} {}\n",
         tool.chars()
@@ -830,6 +904,7 @@ pub fn create_runner_script(
         TOOL_MARKER_VARS.join(" "),
         HCOM_IDENTITY_VARS.join(" "),
         instance_state_env.join(" "),
+        provider_env_block,
         env_block,
         sensitive_env_source,
         path_export,
@@ -2573,6 +2648,94 @@ mod tests {
         assert!(!sidecar.contains("FORCE_COLOR="));
         assert!(sidecar.contains("GEMINI_API_KEY"));
         assert!(sidecar.contains("RORI_MY_VAR"));
+
+        std::fs::remove_file(&script).ok();
+        std::fs::remove_file(env_file).ok();
+    }
+
+    #[test]
+    fn test_runner_script_uses_claude_login_provider_env_policy_by_default() {
+        let env = HashMap::from([
+            ("ANTHROPIC_MODEL".to_string(), "ambient-model".to_string()),
+            ("RORI_MY_VAR".to_string(), "myval".to_string()),
+        ]);
+
+        let script = create_runner_script("claude", "/tmp", "test", &env, &[], false).unwrap();
+        let content = std::fs::read_to_string(&script).unwrap();
+
+        assert!(
+            content.contains("provider env policy: claude-login"),
+            "runner script should document the default provider env policy"
+        );
+        assert!(
+            content.contains("unset ${!ANTHROPIC_@}"),
+            "runner script should isolate ambient ANTHROPIC_* before Claude starts"
+        );
+        let env_file = content
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(". "))
+            .map(|path| path.trim_matches('\'').to_string())
+            .expect("runner script should source a sidecar for non-provider ambient env");
+        let sidecar = std::fs::read_to_string(&env_file).unwrap();
+        assert!(!sidecar.contains("ANTHROPIC_MODEL"));
+        assert!(!sidecar.contains("ambient-model"));
+        assert!(sidecar.contains("RORI_MY_VAR"));
+
+        std::fs::remove_file(&script).ok();
+        std::fs::remove_file(env_file).ok();
+    }
+
+    #[test]
+    fn test_runner_script_allows_explicit_provider_profile_env() {
+        let env = HashMap::from([
+            (
+                "HCOM_PROVIDER_ENV_MODE".to_string(),
+                "provider-profile".to_string(),
+            ),
+            (
+                "ANTHROPIC_MODEL".to_string(),
+                "explicit-profile-model".to_string(),
+            ),
+        ]);
+
+        let script = create_runner_script("claude", "/tmp", "test", &env, &[], false).unwrap();
+        let content = std::fs::read_to_string(&script).unwrap();
+
+        assert!(content.contains("provider env policy: provider-profile"));
+        assert!(content.contains("unset ${!ANTHROPIC_@}"));
+        let env_file = content
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(". "))
+            .map(|path| path.trim_matches('\'').to_string())
+            .expect("runner script should source a sidecar env file");
+        let sidecar = std::fs::read_to_string(&env_file).unwrap();
+        assert!(sidecar.contains("ANTHROPIC_MODEL"));
+        assert!(sidecar.contains("explicit-profile-model"));
+
+        std::fs::remove_file(&script).ok();
+        std::fs::remove_file(env_file).ok();
+    }
+
+    #[test]
+    fn test_runner_script_can_explicitly_inherit_provider_env_for_debug() {
+        let env = HashMap::from([
+            ("HCOM_PROVIDER_ENV_MODE".to_string(), "inherit".to_string()),
+            ("ANTHROPIC_MODEL".to_string(), "inherited-model".to_string()),
+        ]);
+
+        let script = create_runner_script("claude", "/tmp", "test", &env, &[], false).unwrap();
+        let content = std::fs::read_to_string(&script).unwrap();
+
+        assert!(content.contains("provider env policy: inherit-provider-env"));
+        assert!(!content.contains("unset ${!ANTHROPIC_@}"));
+        let env_file = content
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(". "))
+            .map(|path| path.trim_matches('\'').to_string())
+            .expect("runner script should source a sidecar env file");
+        let sidecar = std::fs::read_to_string(&env_file).unwrap();
+        assert!(sidecar.contains("ANTHROPIC_MODEL"));
+        assert!(sidecar.contains("inherited-model"));
 
         std::fs::remove_file(&script).ok();
         std::fs::remove_file(env_file).ok();

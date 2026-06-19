@@ -960,13 +960,6 @@ name_export = ""
     toml::Value::Table(toml_str.parse::<toml::Table>().unwrap())
 }
 
-/// Check if a string value is falsy
-/// Check if a terminal name matches a known built-in preset (case-insensitive).
-/// Public alias for use by status command.
-pub fn is_known_terminal_preset_pub(name: &str) -> bool {
-    is_known_terminal_preset(name)
-}
-
 /// Check if a terminal name matches a known built-in preset (case-insensitive).
 fn is_known_terminal_preset(name: &str) -> bool {
     TERMINAL_PRESETS

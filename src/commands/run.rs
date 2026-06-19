@@ -25,6 +25,7 @@ pub struct RunArgs {
 /// Bundled script agent descriptions.
 fn bundled_agent_desc(name: &str) -> &'static str {
     match name {
+        "claude-codex-supervisor" => "2+ agents",
         "confess" => "3 agents",
         "debate" => "2+ agents",
         "fatcow" => "1 agent",
@@ -591,8 +592,9 @@ mod tests {
 
     #[test]
     fn test_embedded_scripts_available() {
-        assert_eq!(scripts::SCRIPTS.len(), 3);
+        assert_eq!(scripts::SCRIPTS.len(), 4);
         let names: Vec<&str> = scripts::SCRIPTS.iter().map(|(n, _)| *n).collect();
+        assert!(names.contains(&"claude-codex-supervisor"));
         assert!(names.contains(&"confess"));
         assert!(names.contains(&"debate"));
         assert!(names.contains(&"fatcow"));

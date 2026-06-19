@@ -97,6 +97,28 @@ fn get_tool_statuses() -> Vec<ToolStatus> {
         .collect()
 }
 
+fn terminal_mode_available(terminal_config: &str) -> bool {
+    terminal_mode_available_from_presets(terminal_config, crate::terminal::get_available_presets())
+}
+
+fn terminal_mode_available_from_presets<I, S>(terminal_config: &str, presets: I) -> bool
+where
+    I: IntoIterator<Item = (S, bool)>,
+    S: AsRef<str>,
+{
+    if terminal_config == "default"
+        || terminal_config == "custom"
+        || terminal_config == "print"
+        || terminal_config.contains("{script}")
+    {
+        return true;
+    }
+
+    presets
+        .into_iter()
+        .any(|(name, available)| name.as_ref().eq_ignore_ascii_case(terminal_config) && available)
+}
+
 fn tool_statuses_json(tools: &[ToolStatus]) -> serde_json::Value {
     let entries = tools.iter().map(|tool| {
         let mut status = serde_json::Map::from_iter([
@@ -194,15 +216,7 @@ pub fn cmd_status(db: &HcomDb, args: &StatusArgs, _ctx: Option<&CommandContext>)
     // Terminal — read from config
     let config = crate::config::load_config_snapshot().core;
     let terminal_config = config.terminal.clone();
-    let terminal_available = if terminal_config == "default"
-        || terminal_config == "custom"
-        || terminal_config == "print"
-        || terminal_config.contains("{script}")
-    {
-        true
-    } else {
-        crate::config::is_known_terminal_preset_pub(&terminal_config)
-    };
+    let terminal_available = terminal_mode_available(&terminal_config);
 
     // Relay — use proper status from relay module
     let relay = crate::relay::get_relay_status(&config, db);
@@ -331,7 +345,7 @@ pub fn cmd_status(db: &HcomDb, args: &StatusArgs, _ctx: Option<&CommandContext>)
     {
         println!("terminal:  {terminal_config}");
     } else {
-        let available = crate::config::is_known_terminal_preset_pub(&terminal_config);
+        let available = terminal_mode_available(&terminal_config);
         let sym = if available { "✓" } else { "✗" };
         println!("terminal:  {terminal_config} {sym}");
     }
@@ -585,6 +599,49 @@ mod tests {
         assert_eq!(value["kimi"]["settings_path"], "/tmp/kimi.json");
         assert_eq!(value["claude"]["installed"], false);
         assert!(value.get("0").is_none());
+    }
+
+    #[test]
+    fn test_terminal_mode_available_accepts_user_defined_presets() {
+        let presets = vec![
+            ("tmux-split", true),
+            ("rmux-visible", true),
+            ("broken-visible", false),
+        ];
+        assert!(terminal_mode_available_from_presets(
+            "rmux-visible",
+            presets.clone()
+        ));
+        assert!(terminal_mode_available_from_presets(
+            "RMUX-VISIBLE",
+            presets.clone()
+        ));
+        assert!(!terminal_mode_available_from_presets(
+            "broken-visible",
+            presets.clone()
+        ));
+        assert!(!terminal_mode_available_from_presets(
+            "missing-visible",
+            presets
+        ));
+    }
+
+    #[test]
+    fn test_terminal_mode_available_accepts_special_modes_and_custom_commands() {
+        let empty: Vec<(&str, bool)> = Vec::new();
+        assert!(terminal_mode_available_from_presets(
+            "default",
+            empty.clone()
+        ));
+        assert!(terminal_mode_available_from_presets(
+            "custom",
+            empty.clone()
+        ));
+        assert!(terminal_mode_available_from_presets("print", empty.clone()));
+        assert!(terminal_mode_available_from_presets(
+            "rmux split-window 'bash {script}'",
+            empty
+        ));
     }
 
     #[test]

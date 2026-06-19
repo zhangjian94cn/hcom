@@ -117,7 +117,7 @@ pub fn cmd_list(db: &HcomDb, args: &ListArgs, ctx: Option<&CommandContext>) -> i
             }
         }
     } else {
-        identity::resolve_identity(db, None, None, None, None, None, None)
+        identity::resolve_identity_quiet(db, None, None, None, None, None, None)
             .map(|id| {
                 let n = id.name.clone();
                 (Some(id), Some(n))

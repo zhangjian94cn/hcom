@@ -766,7 +766,7 @@ fn cmd_events_launch(db: &HcomDb, args: &EventsLaunchArgs, instance_name: Option
     // Resolve launcher
     let launcher = instance_name.map(|s| s.to_string()).or_else(|| {
         if crate::shared::is_inside_ai_tool() {
-            crate::identity::resolve_identity(db, None, None, None, None, None, None)
+            crate::identity::resolve_identity_quiet(db, None, None, None, None, None, None)
                 .ok()
                 .map(|id| id.name)
         } else {
